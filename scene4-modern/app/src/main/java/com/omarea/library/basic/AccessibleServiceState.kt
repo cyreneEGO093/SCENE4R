@@ -9,7 +9,7 @@ class AccessibleServiceState {
         val m = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
         val serviceInfos = m.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
         for (serviceInfo in serviceInfos) {
-            if (serviceInfo.id.endsWith(serviceName)) {
+            if (serviceInfo.resolveInfo.serviceInfo.packageName == context.packageName && serviceInfo.id.endsWith(serviceName)) {
                 return true
             }
         }

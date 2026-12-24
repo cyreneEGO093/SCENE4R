@@ -24,6 +24,9 @@ import com.omarea.vtools.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * 弹窗辅助类
@@ -172,9 +175,28 @@ class FloatPowercfgSelector(context: Context) {
             }
         }
 
+        val status = view.findViewById<TextView>(R.id.fw_mode_status)
+        status.setTextColor(optionTextColor)
+        var refresh: Job? = null
+        fun refreshStatus() {
+            refresh?.cancel()
+            val target = if (dynamic) ModeSwitcher.getModName(selectedMode) else null
+            refresh = GlobalScope.launch(Dispatchers.Main) {
+                while (status.isAttachedToWindow) {
+                    val actual = withContext(Dispatchers.IO) { ModeSwitcher.getCurrentPowerMode() }
+                    val label = ModeSwitcher.getModName(actual)
+                    status.text = if (target == null) "当前 $label" else "目标 $target  ·  读取 $label"
+                    delay(2000)
+                }
+            }
+        }
+        status.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = refreshStatus()
+            override fun onViewDetachedFromWindow(v: View) { refresh?.cancel() }
+        })
+
         val switchMode = Runnable {
             updateUI.run()
-            modeSwitcher.executePowercfgMode(selectedMode, packageName)
             if (dynamic) {
                 if (!packageName.equals(context.packageName)) {
                     if (selectedMode == defaultMode) {
@@ -184,8 +206,11 @@ class FloatPowercfgSelector(context: Context) {
                     }
                     reStartService(packageName, selectedMode)
                 }
+            } else {
+                modeSwitcher.executePowercfgMode(selectedMode, packageName)
                 EventBus.publish(EventType.SCENE_MODE_ACTION)
             }
+            refreshStatus()
         }
 
         // 性能调节（动态响应）
@@ -203,12 +228,13 @@ class FloatPowercfgSelector(context: Context) {
                     val mode = powerCfgSPF.getString(packageName, defaultMode)
                     if (mode != null && selectedMode != mode) {
                         selectedMode = mode
-                        switchMode.run()
+                        updateUI.run()
                     }
                 } else {
                     selectedMode = ModeSwitcher.getCurrentPowerMode()
                     updateUI.run()
                 }
+                refreshStatus()
             }
         }
         btn_ignore.visibility = if (dynamic) View.VISIBLE else View.GONE

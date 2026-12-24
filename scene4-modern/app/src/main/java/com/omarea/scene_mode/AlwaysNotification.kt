@@ -70,6 +70,7 @@ internal class AlwaysNotification(
     }
 
     //显示通知
+    @Synchronized
     internal fun notify(saveLog: Boolean = false) {
         try {
             var currentMode = getCurrentPowerMode()
@@ -151,7 +152,13 @@ internal class AlwaysNotification(
         }
 
         val appTitle = getAppName(packageName)
-        val modeName = getModName(mode)
+        val target = if (globalSPF.getBoolean(SpfConfig.GLOBAL_SPF_DYNAMIC_CONTROL, false)) {
+            context.getSharedPreferences(SpfConfig.POWER_CONFIG_SPF, Context.MODE_PRIVATE)
+                .getString(packageName, globalSPF.getString(SpfConfig.GLOBAL_SPF_POWERCFG_FIRST_MODE, BALANCE))
+        } else null
+        val modeName = if (target != null && target != IGONED && target != mode) {
+            getModName(mode) + " · 目标" + getModName(target)
+        } else getModName(mode)
         val batterySummary = "$batteryIO ${GlobalStatus.batteryCapacity}% $batteryTemp"
         val powerWatts = ElectricityUnit.calcPowerWatts(context, GlobalStatus.batteryCurrentNow, globalSPF)
         val powerText = ElectricityUnit.formatPowerWatts(powerWatts, 2, false)
@@ -212,6 +219,7 @@ internal class AlwaysNotification(
     }
 
     //隐藏通知
+    @Synchronized
     internal fun hideNotify() {
         if (notification != null) {
             notificationManager?.cancel(0x100)

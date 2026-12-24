@@ -101,7 +101,8 @@ object FasRsManager {
                 echo "FAS_SWITCH_OK"
             fi
         """.trimIndent()
-        return KeepShellPublic.doCmdSync(cmd).trim().lines().lastOrNull() == "FAS_SWITCH_OK"
+        return KeepShellPublic.doCmdSync(cmd).trim().lines().lastOrNull() == "FAS_SWITCH_OK" &&
+            getCurrentMode() == mode && isDaemonRunning()
     }
 
     fun stopDaemonAndDisable(): Boolean {

@@ -94,6 +94,8 @@ open class ModeSwitcher {
                 FAST -> "极速模式"
                 BALANCE -> "均衡模式"
                 IGONED -> "保持状态"
+                "fas_offline" -> "FAS-RS 未运行"
+                "fas_unknown" -> "FAS-RS 节点不可读"
                 "" -> "全局默认"
                 else -> "未知模式"
             }
@@ -104,10 +106,8 @@ open class ModeSwitcher {
 
         fun getCurrentPowerMode(): String {
             if (FasRsManager.isFasRsActive()) {
-                val fasMode = FasRsManager.getCurrentMode()
-                if (fasMode.isNotEmpty()) {
-                    return fasMode
-                }
+                if (!FasRsManager.isDaemonRunning()) return "fas_offline"
+                return FasRsManager.getCurrentMode().ifEmpty { "fas_unknown" }
             }
             if (UperfManager.isUperfActive()) {
                 val uperfMode = UperfManager.getCurrentMode()
@@ -214,16 +214,18 @@ open class ModeSwitcher {
         return this
     }
 
-    private fun executeMode(mode: String, packageName: String): ModeSwitcher {
+    internal fun executeMode(mode: String, packageName: String): Boolean {
         if (mode == IGONED || mode !in VALID_MODES) {
-            return this
+            return false
         }
 
         val safePkg = UperfManager.sanitizePackageName(packageName)
         when (getCurrentSource()) {
             SOURCE_FAS_RS -> {
-                if (FasRsManager.switchMode(mode)) {
+                val alreadySet = FasRsManager.isDaemonRunning() && FasRsManager.getCurrentMode() == mode
+                if (alreadySet || FasRsManager.switchMode(mode)) {
                     setCurrentPowercfg(mode)
+                    return true
                 } else {
                     Log.e("Scene", "FAS-RS mode switch failed for $mode")
                 }
@@ -231,6 +233,7 @@ open class ModeSwitcher {
             SOURCE_UPERF -> {
                 if (UperfManager.switchMode(mode)) {
                     setCurrentPowercfg(mode)
+                    return true
                 } else {
                     Log.e("Scene", "Uperf mode switch failed for $mode")
                 }
@@ -240,6 +243,7 @@ open class ModeSwitcher {
                 if (cpuConfigStorage.exists(mode)) {
                     cpuConfigStorage.applyCpuConfig(Scene.context, mode)
                     setCurrentPowercfg(mode)
+                    return true
                 } else {
                     Log.e("Scene", "${mode}Profile lost!")
                 }
@@ -258,6 +262,7 @@ open class ModeSwitcher {
                     }
                     if (ok) {
                         setCurrentPowercfg(mode)
+                        return true
                     } else {
                         Log.e("Scene", "Outside powercfg execution failed for $mode")
                     }
@@ -280,6 +285,7 @@ open class ModeSwitcher {
                     }
                     if (ok) {
                         setCurrentPowercfg(mode)
+                        return true
                     } else {
                         Log.e("Scene", "Powercfg execution failed for $mode")
                     }
@@ -288,7 +294,7 @@ open class ModeSwitcher {
                 }
             }
         }
-        return this
+        return false
     }
 
     internal fun executePowercfgMode(mode: String, app: String): ModeSwitcher {

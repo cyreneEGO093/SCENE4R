@@ -5,10 +5,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
 import android.os.Looper
 import android.widget.Toast
 import com.omarea.Scene
-import com.omarea.common.shell.KeepShellPublic
 import com.omarea.data.EventBus
 import com.omarea.data.EventType
 import com.omarea.data.GlobalStatus
@@ -17,12 +18,8 @@ import com.omarea.library.basic.InputMethodApp
 import com.omarea.library.basic.ScreenState
 import com.omarea.store.SceneConfigStore
 import com.omarea.store.SpfConfig
-import com.omarea.utils.CommonCmds
 import com.omarea.vtools.AccessibilityScenceMode
 import com.omarea.vtools.R
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.launch
 import java.util.*
 import kotlin.collections.ArrayList
 
@@ -31,9 +28,8 @@ import kotlin.collections.ArrayList
  * Created by helloklf on 2016/10/1.
  */
 class AppSwitchHandler(private var context: AccessibilityScenceMode, override val isAsync: Boolean = false) : ModeSwitcher(), IEventReceiver {
-    private var lastPackage: String? = null
-    private var lastModePackage: String? = "com.system.ui"
-    private var lastMode = ""
+    @Volatile private var lastPackage: String? = null
+    @Volatile private var closed = false
     private var spfPowercfg = context.getSharedPreferences(SpfConfig.POWER_CONFIG_SPF, Context.MODE_PRIVATE)
     private var sceneBlackList = context.getSharedPreferences(SpfConfig.SCENE_BLACK_LIST, Context.MODE_PRIVATE)
     private val spfGlobal: SharedPreferences
@@ -45,8 +41,8 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
         get() {
             return spfGlobal.getBoolean(SpfConfig.GLOBAL_SPF_DYNAMIC_CONTROL, SpfConfig.GLOBAL_SPF_DYNAMIC_CONTROL_DEFAULT)
         }
-    private var firstMode = spfGlobal.getString(SpfConfig.GLOBAL_SPF_POWERCFG_FIRST_MODE, BALANCE)
-    private var screenOn = false
+    @Volatile private var firstMode = spfGlobal.getString(SpfConfig.GLOBAL_SPF_POWERCFG_FIRST_MODE, BALANCE)
+    @Volatile private var screenOn = false
     private var lastScreenOnOff: Long = 0
 
     //屏幕关闭后切换网络延迟（ms）
@@ -63,10 +59,13 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
      */
     private fun updateConfig() {
         clearInitedState()
-        lastMode = ""
+        requests.cancel()
         firstMode = spfGlobal.getString(SpfConfig.GLOBAL_SPF_POWERCFG_FIRST_MODE, BALANCE)
 
         initConfig()
+        // Scene's own window may have been ignored, so no new APP_SWITCH is guaranteed.
+        lastPackage?.let { autoToggleMode(it, immediate = true) }
+        EventBus.publish(EventType.STATE_RESUME)
         notifyHelper.setNotify(true)
         stopTimer()
         startTimer()
@@ -112,25 +111,30 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
         if (!screenOn)
             return
 
+        requests.cancel()
         screenOn = false
         lastScreenOnOff = System.currentTimeMillis()
         sceneMode.onScreenOff()
+        val offAt = lastScreenOnOff
 
         handler.postDelayed({
             onScreenOffCloseNetwork()
         }, SCREEN_OFF_SWITCH_NETWORK_DELAY + 1000)
 
         handler.postDelayed({
-            if (!screenOn) {
+            if (!screenOn && lastScreenOnOff == offAt) {
                 notifyHelper.hideNotify()
                 stopTimer()
                 setDelayFreezeApps()
 
                 // 息屏后自动切换为省电模式
-                if (dynamicCore && lastMode.isNotEmpty()) {
+                if (dynamicCore) {
                     val sleepMode = spfGlobal.getString(SpfConfig.GLOBAL_SPF_POWERCFG_SLEEP_MODE, POWERSAVE)
                     if (sleepMode != null && sleepMode != IGONED) {
-                        toggleConfig(sleepMode, context.packageName)
+                        worker.post {
+                            if (!closed && !screenOn && offAt == lastScreenOnOff && dynamicCore)
+                                executeMode(sleepMode, "")
+                        }
                     }
                 }
             }
@@ -154,14 +158,12 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
      */
     private fun onScreenOn() {
         lastScreenOnOff = System.currentTimeMillis()
+        requests.cancel()
         lastPackage = null
 
         handler.postDelayed({
             if (screenOn) {
-                lastPackage = null
-                if (dynamicCore && lastMode.isNotEmpty()) {
-                    lastModePackage = null
-                    // toggleConfig(lastMode, context.packageName)
+                if (dynamicCore) {
                     sceneMode.cancelFreezeAppThread()
                 }
                 EventBus.publish(EventType.STATE_RESUME)
@@ -193,43 +195,48 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
         }
     }
 
-    //自动切换模式
-    private fun autoToggleMode(packageName: String?) {
-        if (packageName != null && packageName != lastModePackage) {
-            lastModePackage = packageName
-            if (dynamicCore) {
-                val mode = spfPowercfg.getString(packageName, firstMode)!!
-                if (
-                        mode != IGONED && lastMode != mode
-                ) {
-                    if (spfGlobal.getBoolean(SpfConfig.GLOBAL_SPF_DYNAMIC_CONTROL_DELAY, false)) {
-                        delayToggleConfig(mode, packageName)
-                    } else {
-                        toggleConfig(mode, packageName)
-                    }
-                }
+    private val modeThread = HandlerThread("SceneModes").apply { start() }
+    private val worker = Handler(modeThread.looper)
+    private fun desired(app: String) = spfPowercfg.getString(app, firstMode) ?: BALANCE
+
+    private val requests = ModeRequests(
+        enqueue = { ms, work -> worker.postDelayed({ work() }, ms) },
+        valid = { app, mode ->
+            !closed && screenOn && lastPackage == app && dynamicCore &&
+                !sceneBlackList.contains(app) && desired(app) == mode && screenState.isScreenOn()
+        },
+        applyMode = { app, mode ->
+            try {
+                executeMode(mode, app)
+            } catch (e: Exception) {
+                Log.e("Scene", "Mode request failed: $app -> $mode", e)
+                false
             }
-            setCurrentPowercfgApp(packageName)
-            updateModeNoitfy() // 应用改变后更新通知
+        },
+        report = { app, mode, ok ->
+            if (!ok) Log.w("Scene", "Mode not confirmed: $app -> $mode")
+            updateModeNoitfy()
         }
-    }
+    )
 
-    private fun toggleConfig(mode: String, packageName: String) {
-        lastMode = mode
-        executePowercfgMode(mode, packageName)
+    private fun autoToggleMode(app: String, immediate: Boolean = false) {
+        requests.cancel()
+        if (!screenOn || sceneBlackList.contains(app)) return
+        setCurrentPowercfgApp(app)
+        val mode = desired(app)
+        if (dynamicCore && mode != IGONED) {
+            val delayed = !immediate && spfGlobal.getBoolean(SpfConfig.GLOBAL_SPF_DYNAMIC_CONTROL_DELAY, false)
+            requests.submit(app, mode, if (delayed) 5000L else 0L)
+        }
+        worker.post { if (!closed && lastPackage == app) updateModeNoitfy() }
     }
-
-    private fun delayToggleConfig(mode: String, packageName: String) {
-        handler.postDelayed({
-            if (lastMode == mode) {
-                executePowercfgMode(mode, packageName)
-            }
-        }, 5000)
-        lastMode = mode
-    }
-    //#endregion
 
     override fun onReceive(eventType: EventType, data: HashMap<String, Any>?) {
+        if (closed) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { onReceive(eventType, data) }
+            return
+        }
         when (eventType) {
             EventType.APP_SWITCH ->
                 onFocusedAppChanged(GlobalStatus.lastPackageName)
@@ -237,23 +244,18 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
                 onScreenOn()
             }
             EventType.SCREEN_OFF -> {
-                if (ScreenState(context).isScreenLocked()) {
-                    onScreenOff()
-                }
+                onScreenOff()
             }
             EventType.SCENE_CONFIG -> {
                 updateConfig()
-                Scene.toast("性能调节配置参数已更新，将在下次切换应用时生效！", Toast.LENGTH_SHORT)
+                Scene.toast("性能调节配置已更新", Toast.LENGTH_SHORT)
             }
             EventType.SCENE_APP_CONFIG -> {
                 data?.run {
                     if (containsKey("app")) {
                         val app = get("app")?.toString()
-                        if (dynamicCore && screenOn && containsKey("mode")) {
-                            val mode = get("mode")?.toString()
-                            if (mode != null && app != null && app == lastModePackage) {
-                                toggleConfig(mode, app)
-                            }
+                        if (app != null && app == lastPackage && containsKey("mode")) {
+                            autoToggleMode(app, immediate = true)
                         }
                         if (app != null && (app == lastPackage || lastPackage == null || lastPackage == "com.android.systemui")) {
                             sceneMode.onAppEnter(app, true)
@@ -279,6 +281,11 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
     }
 
     override fun onUnsubscribe() {
+        closed = true
+        requests.cancel()
+        handler.removeCallbacksAndMessages(null)
+        worker.removeCallbacksAndMessages(null)
+        modeThread.quitSafely()
         sceneMode.clearState()
         notifyHelper.hideNotify()
         stopTimer()
@@ -298,17 +305,19 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
             onScreenOn() // 如果切换应用时发现屏幕出于开启状态 而记录的状态是关闭，通知开启
         }
 
-        if (lastPackage == packageName || ignoredList.contains(packageName)) return
+        if (!screenOn || packageName.isBlank() || packageName == context.packageName ||
+            ignoredList.contains(packageName)) return
         if (sceneBlackList.contains(packageName)) {
+            requests.cancel()
             sceneMode.onFocusLeftToBlacklisted()
             lastPackage = null
             return
         }
-        if (lastPackage == null) lastPackage = "com.android.systemui"
+        if (lastPackage == packageName) return
+        lastPackage = packageName
 
         autoToggleMode(packageName)
         sceneMode.onAppEnter(packageName)
-        lastPackage = packageName
     }
 
     @SuppressLint("ApplySharedPref")
@@ -354,11 +363,10 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
 
         updateModeNoitfy() // 服务启动后 更新通知
 
-        GlobalScope.launch(Dispatchers.IO) {
-            initConfig()
-        }
+        initConfig()
 
         EventBus.subscribe(notifyHelper)
         EventBus.subscribe(this)
+        handler.post { if (!closed) EventBus.publish(EventType.STATE_RESUME) }
     }
 }

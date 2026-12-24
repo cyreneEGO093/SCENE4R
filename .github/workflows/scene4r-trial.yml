@@ -1,0 +1,40 @@
+name: SCENE4R trial
+on:
+  push:
+    branches: [fix/scene4r-focus-fas-trial]
+permissions:
+  contents: read
+concurrency:
+  group: scene4r-trial-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'cmake;3.22.1' 'ndk;27.2.12479018'
+      - name: Test and assemble
+        working-directory: scene4-modern
+        run: |
+          bash gradlew --no-daemon -PsceneTrial :app:testDebugUnitTest :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk SCENE4R-trial.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose SCENE4R-trial.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 SCENE4R-trial.apk
+          sha256sum SCENE4R-trial.apk > SCENE4R-trial.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SCENE4R-trial
+          path: |
+            scene4-modern/SCENE4R-trial.apk
+            scene4-modern/SCENE4R-trial.sha256
+          retention-days: 14
+          if-no-files-found: error

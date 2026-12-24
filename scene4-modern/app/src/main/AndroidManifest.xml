@@ -60,7 +60,7 @@
 
         <provider
             android:name=".SceneFreezeProvider"
-            android:authorities="com.omarea.vtools.SceneFreezeProvider"
+            android:authorities="${applicationId}.SceneFreezeProvider"
             android:enabled="true"
             android:exported="true" />
 
