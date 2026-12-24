@@ -1,0 +1,67 @@
+name: Publish SCENE4R Trial 1
+on:
+  push:
+    branches: [release/scene4r-trial1]
+    paths: [.github/workflows/publish-trial1.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency: scene4r-publish-trial1
+jobs:
+  publish:
+    if: github.repository == 'cyreneEGO093/SCENE4R'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify original artifact and publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET: 7401747d9599db476f38e131c95451f6a91e8c95
+          TAG: v4.8.0-uperf-trial1
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/51502481279" --jq '.head_sha + ":" + .conclusion')" = "$TARGET:success"
+          test "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq 'length')" = 0
+          gh run download 51502481279 -n SCENE4R-trial
+          echo '430bb656967a5b19a1afe3f1461e519820cb90bedcd46d47fac73134e738d5bd  SCENE4R-trial.apk' > expected.sha256
+          cmp expected.sha256 SCENE4R-trial.sha256
+          sha256sum -c expected.sha256
+          cat > notes.md <<'NOTES'
+          本次预发布用于测试 **FAS-RS 动态响应** 和 **按应用关闭自动亮度**。下载下方的 `SCENE4R-trial.apk` 安装即可。已安装对应调度模块的设备无需重新刷入。
+          
+          > [!WARNING]
+          > 此包为 Debug 签名的试修版，尚未完成真机验证。项目涉及 Root、无障碍服务和系统设置，请先备份重要数据。**请勿同时启用两版的场景服务**，以免互相覆盖调度模式和亮度设置。
+          
+          ## 安装与回退
+          
+          1. 退出已配置亮度控制的应用，关闭旧版的动态响应和场景无障碍服务。
+          2. 安装 **SCENE4R Trial**（包名 `com.omarea.vtools.trial`）。可与原版共存，权限和应用配置需单独设置。
+          3. 回退时先退出测试应用，确认亮度模式已恢复，关闭测试版场景服务，再启用原版。
+          
+          ## 主要改动
+          
+          - **动态响应** 在写入后回读 FAS-RS 模式节点。未确认成功时最多重试三次，切换应用、息屏或关闭动态响应会取消待执行的旧请求。
+          - **模式显示** 悬浮窗同时显示目标模式和读取结果，通知栏在两者不一致时标出目标模式。节点读值无法单独证明游戏已进入帧率调度。
+          - **自动亮度** 按窗口输入焦点判断是否接管亮度。切出、息屏时尝试恢复进入前的模式，焦点返回后再次关闭。恢复失败时保留备份，供后续重试。
+          - 本次未修改 FAS-RS 守护进程或调度参数。
+          
+          ## 建议验证
+          
+          - 为游戏设置性能模式，关闭延迟切换后进入游戏，对比悬浮窗、通知栏及 FAS-RS 日志中的 `Switch mode` 记录。
+          - 分别从自动亮度开启和关闭两种状态开始，测试横屏游戏、聊天小窗、下拉控制中心、锁屏解锁及返回桌面。
+          
+          ## 构建与校验
+          
+          [源码 7401747](https://github.com/cyreneEGO093/SCENE4R/commit/7401747d9599db476f38e131c95451f6a91e8c95) · [构建记录](https://github.com/cyreneEGO093/SCENE4R/actions/runs/51502481279) · 9 项单元测试通过，APK 签名和 16 KB 对齐检查通过。
+          
+          `SCENE4R-trial.apk` 的 SHA-256 为
+          
+          ```text
+          430bb656967a5b19a1afe3f1461e519820cb90bedcd46d47fac73134e738d5bd
+          ```
+          NOTES
+          gh release create "$TAG" SCENE4R-trial.apk SCENE4R-trial.sha256 \
+            --target "$TARGET" --prerelease --latest=false --notes-file notes.md \
+            --title 'SCENE4R Trial 1 · FAS-RS 动态响应与自动亮度试修版'
