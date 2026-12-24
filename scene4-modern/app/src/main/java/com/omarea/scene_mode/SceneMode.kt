@@ -238,84 +238,7 @@ class SceneMode private constructor(private val context: AccessibilityScenceMode
         freezList.remove(app)
     }
 
-    var brightnessMode = -1;
-    var screenBrightness = -1;
-    private var aloneLightApplied = false
-    private var brightnessSuspended = false
     var currentSceneConfig: SceneConfigInfo? = null
-
-    private fun writeBrightnessMode(mode: Int): Boolean {
-        try {
-            if (Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)) {
-                contentResolver.notifyChange(Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE), null)
-                return true
-            }
-        } catch (_: Exception) {
-        }
-        return KeepShellPublic.doCmdSync("settings put system ${Settings.System.SCREEN_BRIGHTNESS_MODE} $mode") != "error"
-    }
-
-    private fun writeScreenBrightness(brightness: Int): Boolean {
-        try {
-            if (Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, brightness)) {
-                contentResolver.notifyChange(Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS), null)
-                return true
-            }
-        } catch (_: Exception) {
-        }
-        return KeepShellPublic.doCmdSync("settings put system ${Settings.System.SCREEN_BRIGHTNESS} $brightness") != "error"
-    }
-
-    // 备份亮度设置
-    private fun backupBrightnessState(): Int {
-        if (brightnessMode == -1) {
-            try {
-                brightnessMode = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE)
-                screenBrightness = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS)
-            } catch (e: Settings.SettingNotFoundException) {
-                e.printStackTrace()
-            }
-        }
-        return brightnessMode
-    }
-
-    // 恢复亮度设置
-    private fun resumeBrightnessState() {
-        try {
-            val modeBackup = brightnessMode
-            val brightnessBackup = screenBrightness
-            val restoreManualBrightness = aloneLightApplied
-            brightnessMode = -1
-            screenBrightness = -1
-            aloneLightApplied = false
-            brightnessSuspended = false
-
-            if (modeBackup > -1) {
-                writeBrightnessMode(modeBackup)
-            }
-            if (restoreManualBrightness && brightnessBackup > -1 && modeBackup == Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) {
-                writeScreenBrightness(brightnessBackup)
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    // 仅关闭自动亮度
-    private fun disableAutoBrightnessOnly(): Boolean {
-        return writeBrightnessMode(Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-    }
-
-    // 关闭自动亮度并设置独立亮度
-    private fun autoLightOff(lightValue: Int = -1): Boolean {
-        if (!writeBrightnessMode(Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)) {
-            return false
-        }
-        if (lightValue > -1 && !writeScreenBrightness(lightValue)) {
-            return false
-        }
-        return true
-    }
 
     // 设置屏幕旋转
     private fun updateScreenRotation() {
@@ -394,18 +317,6 @@ class SceneMode private constructor(private val context: AccessibilityScenceMode
             setFreezeAppLeaveTime(sceneConfigInfo.packageName)
         }
 
-        if (sceneConfigInfo.aloneLight) {
-            // 独立亮度 记录最后的亮度值
-            try {
-                val light = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS)
-                if (light != sceneConfigInfo.aloneLightValue) {
-                    sceneConfigInfo.aloneLightValue = light
-                    store.setAppConfig(sceneConfigInfo)
-                }
-            } catch (ex: java.lang.Exception) {
-            }
-        }
-
         // 实验性新特性（cgroup/memory自动配置）
         if (sceneConfigInfo.fgCGroupMem != sceneConfigInfo.bgCGroupMem) {
                 CGroupMemoryUtlis(Scene.context).run {
@@ -430,7 +341,7 @@ class SceneMode private constructor(private val context: AccessibilityScenceMode
      * 前台应用切换
      */
     fun onAppEnter(packageName: String, forceUpdateConfig: Boolean = false) {
-        if (lastAppPackageName == packageName && !forceUpdateConfig && !brightnessSuspended) {
+        if (lastAppPackageName == packageName && !forceUpdateConfig) {
             return
         }
         synchronized(this) {
@@ -443,23 +354,9 @@ class SceneMode private constructor(private val context: AccessibilityScenceMode
                 currentSceneConfig = store.getAppConfig(packageName)
                 if (currentSceneConfig == null) {
                     restoreLocationModeState()
-                    resumeBrightnessState()
                     restoreHeaddUp()
                     stoptMemoryDynamicBooster()
                 } else {
-                    if (currentSceneConfig!!.aloneLight) {
-                        backupBrightnessState()
-                        brightnessSuspended = false
-                        aloneLightApplied = true
-                        autoLightOff(currentSceneConfig!!.aloneLightValue)
-                    } else if (currentSceneConfig!!.disAutoLight) {
-                        backupBrightnessState()
-                        brightnessSuspended = false
-                        disableAutoBrightnessOnly()
-                    } else {
-                        resumeBrightnessState()
-                    }
-
                     if (currentSceneConfig!!.showMonitor) {
                         if (FloatMonitorMini.show != true) {
                             Scene.post {
@@ -591,7 +488,6 @@ class SceneMode private constructor(private val context: AccessibilityScenceMode
     fun clearState() {
         lastAppPackageName = "com.android.systemui"
         restoreLocationModeState()
-        resumeBrightnessState()
         currentSceneConfig = null
         floatScreenRotation.remove()
         instance = null
@@ -603,21 +499,8 @@ class SceneMode private constructor(private val context: AccessibilityScenceMode
     }
 
     fun onScreenOff() {
-        // 息屏时暂停屏幕旋转修改并恢复先前亮度状态
         floatScreenRotation.remove()
-        if (brightnessMode > -1) {
-            resumeBrightnessState()
-            brightnessSuspended = true
-        }
     }
-
-    fun onFocusLeftToBlacklisted() {
-        if (brightnessMode > -1) {
-            resumeBrightnessState()
-            brightnessSuspended = true
-        }
-    }
-
 
     fun onScreenOffDelay() {
     }

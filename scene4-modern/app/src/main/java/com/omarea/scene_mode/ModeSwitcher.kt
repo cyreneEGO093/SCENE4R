@@ -101,8 +101,8 @@ open class ModeSwitcher {
             }
         }
 
-        private var currentPowercfg: String = ""
-        private var currentPowercfgApp: String = ""
+        @Volatile private var currentPowercfg: String = ""
+        @Volatile private var currentPowercfgApp: String = ""
 
         fun getCurrentPowerMode(): String {
             if (FasRsManager.isFasRsActive()) {

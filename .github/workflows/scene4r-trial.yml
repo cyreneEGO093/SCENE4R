@@ -29,7 +29,11 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk SCENE4R-trial.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose SCENE4R-trial.apk
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 SCENE4R-trial.apk
-          sha256sum SCENE4R-trial.apk > SCENE4R-trial.sha256
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging SCENE4R-trial.apk > badging.txt
+          grep -F "package: name='com.omarea.vtools.trial'" badging.txt
+          grep -F "application-label:" badging.txt
+          grep '<testsuite ' app/build/test-results/testDebugUnitTest/TEST-*.xml
+          sha256sum SCENE4R-trial.apk | tee SCENE4R-trial.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: SCENE4R-trial

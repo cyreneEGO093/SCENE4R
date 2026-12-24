@@ -21,6 +21,7 @@ import com.omarea.library.basic.InputMethodApp
 import com.omarea.library.basic.LauncherApps
 import com.omarea.library.calculator.Flags
 import com.omarea.scene_mode.AppSwitchHandler
+import com.omarea.scene_mode.FocusBrightness
 import com.omarea.scene_mode.AutoClickInstall
 import com.omarea.scene_mode.AutoSkipAd
 import com.omarea.store.SpfConfig
@@ -53,9 +54,9 @@ public class AccessibilityScenceMode : AccessibilityService(), IEventReceiver {
     // 是否是平板
     private var isTablet: Boolean = false
 
-    companion object {
-        private var lastAnalyseThread: Long = 0
-    }
+    private val analysisId = java.util.concurrent.atomic.AtomicLong()
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var brightness: FocusBrightness? = null
 
     private var floatLogView: FloatLogView? = null
 
@@ -149,10 +150,20 @@ public class AccessibilityScenceMode : AccessibilityService(), IEventReceiver {
     }
 
     override fun eventFilter(eventType: EventType): Boolean {
-        return eventType == EventType.SERVICE_DEBUG || eventType == EventType.SERVICE_UPDATE || eventType == EventType.SCREEN_ON || eventType == EventType.STATE_RESUME
+        return eventType == EventType.SCREEN_OFF || eventType == EventType.SCENE_APP_CONFIG ||
+            eventType == EventType.SERVICE_DEBUG || eventType == EventType.SERVICE_UPDATE || eventType == EventType.SCREEN_ON || eventType == EventType.STATE_RESUME
     }
 
     override fun onReceive(eventType: EventType, data: HashMap<String, Any>?) {
+        when (eventType) {
+            EventType.SCREEN_OFF -> {
+                analysisId.incrementAndGet()
+                brightness?.screen(false)
+            }
+            EventType.SCREEN_ON -> brightness?.screen(true)
+            EventType.SCENE_APP_CONFIG, EventType.STATE_RESUME -> brightness?.refresh()
+            else -> Unit
+        }
         if (eventType == EventType.SERVICE_DEBUG) {
             if (setLogView()) {
                 modernModeEvent()
@@ -189,6 +200,8 @@ public class AccessibilityScenceMode : AccessibilityService(), IEventReceiver {
         onScreenConfigurationChanged(this.resources.configuration)
 
         serviceIsConnected = true
+        if (brightness == null) brightness = FocusBrightness(this)
+        brightness?.screen(true)
 
         updateConfig()
 
@@ -211,6 +224,11 @@ public class AccessibilityScenceMode : AccessibilityService(), IEventReceiver {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            // Also observe system windows and permission dialogs filtered out below.
+            brightness?.refresh()
+        }
         /* // 开发过程中用于分析界面点击（捕获广告按钮）
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED || event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
             val viewId = event.source?.viewIdResourceName // 有些跳过按钮不是文字来的 // if (event.text?.contains("跳过") == true) event.source?.viewIdResourceName else null
@@ -319,7 +337,7 @@ public class AccessibilityScenceMode : AccessibilityService(), IEventReceiver {
 
     public fun getEffectiveWindows(includeSystemApp: Boolean = false): List<AccessibilityWindowInfo> {
         val windowsList = windows
-        if (windowsList != null && windowsList.size > 1) {
+        if (!windowsList.isNullOrEmpty()) {
             val effectiveWindows = windowsList.filter {
                 // 现在不过滤画中画应用了，因为有遇到像Telegram这样的应用，从画中画切换到全屏后仍检测到处于画中画模式，并且类型是 -1（可能是MIUI魔改出来的），但对用户来说全屏就是前台应用
                 if (includeSystemApp) {
@@ -344,6 +362,11 @@ public class AccessibilityScenceMode : AccessibilityService(), IEventReceiver {
 
     // 新的前台应用窗口判定逻辑
     private fun modernModeEvent(event: AccessibilityEvent? = null) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            mainHandler.post { if (serviceIsConnected) modernModeEvent() }
+            return
+        }
+        val sequence = analysisId.incrementAndGet()
         val effectiveWindows = this.getEffectiveWindows()
 
         if (effectiveWindows.isNotEmpty()) {
@@ -461,8 +484,7 @@ public class AccessibilityScenceMode : AccessibilityService(), IEventReceiver {
                                 EventBus.publish(EventType.APP_SWITCH)
                             }
                         } else {
-                            lastAnalyseThread = System.currentTimeMillis()
-                            windowAnalyse(lastWindow, lastAnalyseThread)
+                            windowAnalyse(lastWindow, sequence)
                             if (event != null) {
                                 startActivityPolling()
                             }
@@ -560,11 +582,13 @@ public class AccessibilityScenceMode : AccessibilityService(), IEventReceiver {
                 }
             }
 
-            if (lastAnalyseThread == tid && wp != null) {
-                val pa = wp.toString()
-                if (!(isLandscape && inputMethods.contains(pa))) {
-                    GlobalStatus.lastPackageName = pa
-                    EventBus.publish(EventType.APP_SWITCH)
+            if (wp != null) mainHandler.post {
+                if (serviceIsConnected && analysisId.get() == tid) {
+                    val pa = wp.toString()
+                    if (!(isLandscape && inputMethods.contains(pa))) {
+                        GlobalStatus.lastPackageName = pa
+                        EventBus.publish(EventType.APP_SWITCH)
+                    }
                 }
             }
         }
@@ -606,6 +630,11 @@ public class AccessibilityScenceMode : AccessibilityService(), IEventReceiver {
     }
 
     private fun destroy() {
+        serviceIsConnected = false
+        analysisId.incrementAndGet()
+        stopActivityPolling()
+        brightness?.close()
+        brightness = null
         EventBus.unsubscribe(this)
         if (appSwitchHandler != null) {
             appSwitchHandler?.run {

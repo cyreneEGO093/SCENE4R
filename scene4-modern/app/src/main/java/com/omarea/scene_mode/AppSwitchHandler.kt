@@ -43,7 +43,7 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
         }
     @Volatile private var firstMode = spfGlobal.getString(SpfConfig.GLOBAL_SPF_POWERCFG_FIRST_MODE, BALANCE)
     @Volatile private var screenOn = false
-    private var lastScreenOnOff: Long = 0
+    @Volatile private var lastScreenOnOff: Long = 0
 
     //屏幕关闭后切换网络延迟（ms）
     private val SCREEN_OFF_SWITCH_NETWORK_DELAY: Long = 25000
@@ -58,15 +58,15 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
      * 更新设置
      */
     private fun updateConfig() {
-        clearInitedState()
         requests.cancel()
+        worker.post { clearInitedState() }
         firstMode = spfGlobal.getString(SpfConfig.GLOBAL_SPF_POWERCFG_FIRST_MODE, BALANCE)
 
         initConfig()
         // Scene's own window may have been ignored, so no new APP_SWITCH is guaranteed.
         lastPackage?.let { autoToggleMode(it, immediate = true) }
         EventBus.publish(EventType.STATE_RESUME)
-        notifyHelper.setNotify(true)
+        worker.post { if (!closed && screenOn) notifyHelper.setNotify(true) }
         stopTimer()
         startTimer()
     }
@@ -177,7 +177,7 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
         if (!screenOn) {
             screenOn = true
             startTimer() // 屏幕开启后开始定时更新通知
-            updateModeNoitfy() // 屏幕点亮后更新通知
+            worker.post { if (!closed) updateModeNoitfy() }
         }
     }
 
@@ -207,7 +207,7 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
         },
         applyMode = { app, mode ->
             try {
-                executeMode(mode, app)
+                modeConfigCompleted() && executeMode(mode, app)
             } catch (e: Exception) {
                 Log.e("Scene", "Mode request failed: $app -> $mode", e)
                 false
@@ -222,7 +222,9 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
     private fun autoToggleMode(app: String, immediate: Boolean = false) {
         requests.cancel()
         if (!screenOn || sceneBlackList.contains(app)) return
-        setCurrentPowercfgApp(app)
+        worker.post {
+            if (!closed && screenOn && lastPackage == app) setCurrentPowercfgApp(app)
+        }
         val mode = desired(app)
         if (dynamicCore && mode != IGONED) {
             val delayed = !immediate && spfGlobal.getBoolean(SpfConfig.GLOBAL_SPF_DYNAMIC_CONTROL_DELAY, false)
@@ -309,7 +311,6 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
             ignoredList.contains(packageName)) return
         if (sceneBlackList.contains(packageName)) {
             requests.cancel()
-            sceneMode.onFocusLeftToBlacklisted()
             lastPackage = null
             return
         }
@@ -343,16 +344,15 @@ class AppSwitchHandler(private var context: AccessibilityScenceMode, override va
             }
         }
 
-        if (spfGlobal.getBoolean(SpfConfig.GLOBAL_SPF_DYNAMIC_CONTROL, SpfConfig.GLOBAL_SPF_DYNAMIC_CONTROL_DEFAULT)) {
-            // 是否已经完成性能调节配置安装或自定义
+        worker.post {
+            if (closed || !dynamicCore) return@post
+            // A transient Root failure must not silently disable dynamic mode.
             if (modeConfigCompleted()) {
                 val installer = CpuConfigInstaller()
                 if (installer.outsideConfigInstalled()) {
                     installer.configCodeVerify()
                 }
                 initPowerCfg()
-            } else {
-                spfGlobal.edit().putBoolean(SpfConfig.GLOBAL_SPF_DYNAMIC_CONTROL, false).apply()
             }
             spfGlobal.edit().putString(SpfConfig.GLOBAL_SPF_POWERCFG, "").commit()
         }
